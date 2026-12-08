@@ -1,0 +1,342 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NAGHAM IPTV</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#090d16;color:#fff;font-family:Arial,sans-serif}
+header{background:#111a29;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #29354a}
+.logo{font-size:25px;font-weight:bold;color:#b8f36b}
+main{padding:20px;max-width:1300px;margin:auto}
+.panel{background:#131d2d;padding:20px;border-radius:16px;margin-bottom:18px}
+h2{font-size:19px;color:#b8f36b}
+input,select{background:#0b1320;color:white;border:1px solid #34435a;padding:13px;border-radius:9px;width:100%;margin:6px 0;outline:none}
+button{background:#b8f36b;color:#10180b;border:0;padding:12px 17px;border-radius:9px;font-weight:bold;cursor:pointer;margin:5px}
+button.secondary{background:#26364b;color:white}
+.tabs{display:flex;gap:5px;flex-wrap:wrap}
+.layout{display:grid;grid-template-columns:260px 1fr;gap:16px}
+.channels{max-height:520px;overflow:auto}
+.channel{background:#1b293c;padding:13px;margin:6px 0;border-radius:9px;cursor:pointer}
+.channel:hover{background:#34465c}
+.channel.active{border:1px solid #b8f36b}
+video{width:100%;background:#000;aspect-ratio:16/9;border-radius:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.item{background:#1b293c;border-radius:12px;padding:15px;cursor:pointer;min-height:90px}
+.item:hover{border:1px solid #b8f36b}
+small,.muted{color:#9eacc0}
+.status{color:#b8f36b;margin:10px 0}
+.hidden{display:none}
+@media(max-width:700px){.layout{grid-template-columns:1fr}.channels{max-height:300px}}
+</style>
+</head>
+<body>
+<header>
+ <div class="logo">♫ NAGHAM IPTV</div>
+ <span>مشغل الوسائط الذكي</span>
+</header>
+<main>
+ <section class="panel">
+  <h2>اتصال الاشتراك</h2>
+  <div class="tabs">
+   <button onclick="setMode('xtream')">Xtream Codes</button>
+   <button class="secondary" onclick="setMode('m3u')">M3U / M3U8</button>
+  </div>
+  <div id="xtreamForm">
+   <input id="server" placeholder="Server URL مثال: http://example.com:8080">
+   <input id="username" placeholder="Username">
+   <input id="password" type="password" placeholder="Password">
+  </div>
+  <div id="m3uForm" class="hidden">
+   <input id="m3uUrl" placeholder="رابط قائمة M3U">
+  </div>
+  <button onclick="connect()">اتصال وتحميل المحتوى</button>
+  <button class="secondary" onclick="disconnect()">قطع الاتصال</button>
+  <div class="status" id="status">جاهز للاتصال</div>
+ </section>
+
+ <div class="layout">
+  <aside class="panel">
+   <h2>التصنيفات</h2>
+   <div id="categories">
+    <div class="muted">قم بالاتصال لعرض التصنيفات</div>
+   </div>
+  </aside>
+  <section>
+   <div class="panel">
+    <h2 id="playerTitle">مشغل الفيديو</h2>
+    <video id="video" controls playsinline></video>
+    <p id="playing" class="muted">لم يتم اختيار قناة</p>
+   </div>
+   <div class="panel">
+    <input id="search" placeholder="ابحث عن قناة..." oninput="renderChannels()">
+    <div class="tabs">
+     <button onclick="showType('live')">القنوات المباشرة</button>
+     <button onclick="showType('vod')">الأفلام</button>
+     <button onclick="showType('series')">المسلسلات</button>
+     <button onclick="showFavorites()">المفضلة ♥</button>
+    </div>
+    <div class="grid" id="channels">
+     <p class="muted">القنوات ستظهر هنا</p>
+    </div>
+   </div>
+  </section>
+ </div>
+</main>
+
+<script>
+let mode='xtream';
+let allItems=[];
+let categories=[];
+let favorites=JSON.parse(localStorage.getItem('nagham_favorites')||'[]');
+let currentType='live';
+let activeCategory='all';
+let credentials=null;
+let hls=null;
+
+const $=id=>document.getElementById(id);
+
+function setMode(m){
+ mode=m;
+ $('xtreamForm').classList.toggle('hidden',m!=='xtream');
+ $('m3uForm').classList.toggle('hidden',m!=='m3u');
+}
+
+function message(s){$('status').textContent=s}
+
+function normalizeServer(s){
+ return s.trim().replace(/\/+$/,'');
+}
+
+function apiUrl(action,extra={}){
+ const params=new URLSearchParams({
+ username:credentials.username,
+ password:credentials.password,
+ action,
+ ...extra
+ });
+ return credentials.server+'/player_api.php?'+params;
+}
+
+async function request(url){
+ const response=await fetch(url);
+ if(!response.ok)throw Error('HTTP '+response.status);
+ return response.json();
+}
+
+async function connect(){
+ try{
+  message('جاري الاتصال...');
+  allItems=[];
+  categories=[];
+  if(mode==='xtream'){
+   const server=normalizeServer($('server').value);
+   const username=$('username').value.trim();
+   const password=$('password').value;
+
+   if(!server||!username||!password)
+    throw Error('يرجى إدخال جميع بيانات الاتصال');
+
+   const parsed=new URL(server);
+   if(!['http:','https:'].includes(parsed.protocol))
+    throw Error('عنوان الخادم غير صالح');
+
+   credentials={server,username,password};
+
+   const auth=await request(apiUrl(''));
+
+   if(!auth.user_info || auth.user_info.auth!==1)
+    throw Error('بيانات الاشتراك غير صحيحة');
+
+   localStorage.setItem('nagham_connection',JSON.stringify({
+    server,username,password
+   }));
+
+   await loadXtream('live');
+   message('تم الاتصال بنجاح');
+  }else{
+   const url=$('m3uUrl').value.trim();
+   if(!url)throw Error('أدخل رابط M3U');
+   const response=await fetch(url);
+   if(!response.ok)throw Error('تعذر تحميل القائمة');
+   const text=await response.text();
+   parseM3U(text);
+   message('تم تحميل قائمة M3U');
+  }
+ }catch(e){
+  message('خطأ: '+e.message+
+  ' — قد يمنع CORS الاتصال المباشر');
+ }
+}
+
+async function loadXtream(type){
+ currentType=type;
+ activeCategory='all';
+ const actions={
+  live:['get_live_categories','get_live_streams'],
+  vod:['get_vod_categories','get_vod_streams'],
+  series:['get_series_categories','get_series']
+ };
+ const [catAction,listAction]=actions[type];
+ const [cats,items]=await Promise.all([
+  request(apiUrl(catAction)),
+  request(apiUrl(listAction))
+ ]);
+ categories=cats;
+ allItems=items.map(x=>({
+  id:x.stream_id||x.series_id,
+  name:x.name,
+  category_id:String(x.category_id||''),
+  logo:x.stream_icon||x.cover||'',
+  type,
+  url:makeXtreamUrl(x,type)
+ }));
+ renderCategories();
+ renderChannels();
+}
+
+function makeXtreamUrl(item,type){
+ const ext=type==='live'?'ts':'mp4';
+ const folder=type==='live'?'live':type==='vod'?'movie':'series';
+ const id=item.stream_id||item.series_id;
+ return credentials.server+'/'+folder+'/'+
+ encodeURIComponent(credentials.username)+'/'+
+ encodeURIComponent(credentials.password)+'/'+id+'.'+ext;
+}
+
+function parseM3U(text){
+ const lines=text.split(/\r?\n/);
+ let current=null;
+ allItems=[];
+ for(const line of lines){
+  if(line.startsWith('#EXTINF')){
+   const name=line.split(',').pop().trim();
+   const group=(line.match(/group-title="([^"]*)"/)||[])[1]||'عام';
+   const logo=(line.match(/tvg-logo="([^"]*)"/)||[])[1]||'';
+   current={name,group,logo,type:'live'};
+  }else if(line.trim()&&!line.startsWith('#')&&current){
+   allItems.push({...current,url:line.trim(),id:allItems.length+1});
+   current=null;
+  }
+ }
+ categories=[...new Set(allItems.map(x=>x.group))]
+ .map((name,i)=>({category_id:String(i),category_name:name}));
+ currentType='live';
+ renderCategories();
+ renderChannels();
+}
+
+function renderCategories(){
+ $('categories').innerHTML='<div class="channel" onclick="filterCategory(\\'all\\')">كل القنوات</div>'+
+ categories.map(c=>{
+  const id=String(c.category_id);
+  const name=c.category_name||c.name;
+  return `<div class="channel" onclick="filterCategory('${id.replace(/'/g,"&#39;")}')">${escapeHTML(name)}</div>`;
+ }).join('');
+}
+
+function filterCategory(id){
+ activeCategory=id;
+ renderChannels();
+}
+
+function showType(type){
+ if(mode==='m3u'&&type!=='live'){
+  message('قائمة M3U الحالية مخصصة للقنوات المباشرة');
+  return;
+ }
+ if(mode==='xtream'){
+  loadXtream(type).catch(e=>message(e.message));
+ }
+}
+
+function renderChannels(){
+ const q=$('search').value.toLowerCase();
+ const list=allItems.filter(x=>
+  (activeCategory==='all'||String(x.category_id)===activeCategory)&&
+  x.name.toLowerCase().includes(q)
+ );
+ $('channels').innerHTML=list.map(x=>`
+ <div class="item">
+  <div onclick="playItem('${String(x.id)}')">
+   ${x.logo?`<img src="${escapeHTML(x.logo)}" style="width:42px;height:42px;object-fit:contain" onerror="this.style.display='none'">`:''}
+   <div>${escapeHTML(x.name)}</div>
+  </div>
+  <button onclick="toggleFavorite('${String(x.id)}')">♡</button>
+ </div>`).join('')||'<p class="muted">لا توجد نتائج</p>';
+}
+
+function escapeHTML(s){
+ return String(s).replace(/[&<>"']/g,c=>({
+ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+ }[c]));
+}
+
+function playItem(id){
+ const item=allItems.find(x=>String(x.id)===String(id));
+ if(!item)return;
+ const video=$('video');
+ if(hls){hls.destroy();hls=null}
+ video.pause();
+ video.removeAttribute('src');
+ video.load();
+
+ $('playerTitle').textContent=item.name;
+ $('playing').textContent='جاري تشغيل: '+item.name;
+
+ const url=item.url;
+ if(/\.m3u8($|\?)/i.test(url)){
+  if(Hls.isSupported()){
+   hls=new Hls();
+   hls.loadSource(url);
+   hls.attachMedia(video);
+   hls.on(Hls.Events.MANIFEST_PARSED,()=>video.play().catch(()=>{}));
+   hls.on(Hls.Events.ERROR,(event,data)=>{
+    if(data.fatal)message('خطأ في بث الفيديو: '+data.type);
+   });
+  }else if(video.canPlayType('application/vnd.apple.mpegurl')){
+   video.src=url;
+   video.play().catch(()=>{});
+  }else message('المتصفح لا يدعم HLS');
+ }else{
+  video.src=url;
+  video.play().catch(()=>message('تعذر تشغيل هذا الرابط'));
+ }
+}
+
+function toggleFavorite(id){
+ const index=favorites.indexOf(String(id));
+ if(index>=0)favorites.splice(index,1);
+ else favorites.push(String(id));
+ localStorage.setItem('nagham_favorites',JSON.stringify(favorites));
+ renderChannels();
+}
+
+function showFavorites(){
+ $('channels').innerHTML=allItems.filter(x=>
+ favorites.includes(String(x.id))
+ ).map(x=>`
+ <div class="item" onclick="playItem('${String(x.id)}')">
+ ${escapeHTML(x.name)}
+ </div>`).join('')||'<p>لا توجد مفضلة</p>';
+}
+
+function disconnect(){
+ if(hls){hls.destroy();hls=null}
+ $('video').pause();
+ $('video').removeAttribute('src');
+ $('video').load();
+ credentials=null;
+ allItems=[];
+ categories=[];
+ $('channels').innerHTML='';
+ $('categories').innerHTML='';
+ $('playing').textContent='تم قطع الاتصال';
+ message('تم قطع الاتصال');
+}
+</script>
+</body>
+</html>
